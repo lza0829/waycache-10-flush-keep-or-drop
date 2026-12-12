@@ -28,6 +28,9 @@ module waycache_top (
     input  wire [`WC_DATA_W-1:0] mem_rsp_rdata,
     input  wire                  mem_rsp_err,
 
+    // 全片冲刷有效位口径：0=冲刷后保留有效位（可继续命中），1=冲刷后清空全部有效位（后续必转缺失）
+    input  wire                  flush_drop_valid,
+
     // 守望与异常控制
     input  wire                  err_clear,
     input  wire [15:0]           watchdog_limit,
@@ -46,7 +49,16 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+
+    // 全片冲刷口径探针：完成脉冲、有效行/脏行计数与逐路有效位私有表
+    // valid_table / dirty_table 位序为 k = 组号*2 + 路号（路零偶位、路一奇位）
+    output wire                  dbg_flush_done,
+    output wire                  dbg_flush_drop_valid,
+    output wire [5:0]            dbg_valid_rows,
+    output wire [5:0]            dbg_dirty_rows,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] dbg_valid_table,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] dbg_dirty_table
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -58,6 +70,21 @@ module waycache_top (
     reg [`WC_IDX_W-1:0]  wb_src_set;
     reg                  wb_src_way;
     reg [`WC_OFF_W-1:0]  wb_load_cnt;
+
+    // 全片冲刷口径锁存：冲刷开始时锁定口径，冲刷期间口径变更不影响在途扫描
+    reg                  flush_done_r;
+    reg                  flush_policy_latched;
+    wire                 flush_terminal_comb;
+    wire                 flush_inval_all;
+
+    // 末行落定的当拍组合判定：与冲刷完成应答在同一时钟沿登记
+    assign flush_terminal_comb = ((state == `WC_ST_FLUSH_SCAN) && scan_at_last && !scan_valid_dirty)
+                              || ((state == `WC_ST_FLUSH_NEXT) && scan_at_last);
+    assign flush_inval_all = flush_terminal_comb && flush_policy_latched;
+
+    // 完成态为保持型：冲刷落定置高，直到下一次全片冲刷开始时复位，便于各观测页稳定读取
+    assign dbg_flush_done  = flush_done_r;
+    assign dbg_flush_drop_valid = flush_policy_latched;
 
     // 地址译码
     wire [`WC_TAG_W-1:0]  dec_tag;
@@ -113,6 +140,13 @@ module waycache_top (
     wire                 way1_valid;
     wire                 way1_dirty;
 
+    wire [`WC_NUM_SETS-1:0]              tag_valid_w0_vec;
+    wire [`WC_NUM_SETS-1:0]              tag_valid_w1_vec;
+    wire [`WC_NUM_SETS-1:0]              tag_dirty_w0_vec;
+    wire [`WC_NUM_SETS-1:0]              tag_dirty_w1_vec;
+    wire [`WC_NUM_SETS*`WC_TAG_W-1:0]    tag_w0_vec;
+    wire [`WC_NUM_SETS*`WC_TAG_W-1:0]    tag_w1_vec;
+
     assign tag_rd_set = (state == `WC_ST_FLUSH_SCAN) ? scan_set : dec_set;
 
     tag_array u_tag_array (
@@ -137,8 +171,47 @@ module waycache_top (
         .dirty_val     (tag_dirty_val),
         .inv_line_en   (tag_inv_en),
         .inv_set_idx   (tag_inv_set),
-        .inv_way_sel   (tag_inv_way)
+        .inv_way_sel   (tag_inv_way),
+        .flush_inval_all (flush_inval_all),
+        .valid_w0_vec  (tag_valid_w0_vec),
+        .valid_w1_vec  (tag_valid_w1_vec),
+        .dirty_w0_vec  (tag_dirty_w0_vec),
+        .dirty_w1_vec  (tag_dirty_w1_vec),
+        .tag_w0_vec    (tag_w0_vec),
+        .tag_w1_vec    (tag_w1_vec)
     );
+
+    // 逐路私有表交织：位序 k = 组号*2 + 路号
+    reg [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] valid_table_r;
+    reg [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] dirty_table_r;
+    integer vt;
+    always @(*) begin
+        valid_table_r = {`WC_NUM_SETS*`WC_NUM_WAYS{1'b0}};
+        dirty_table_r = {`WC_NUM_SETS*`WC_NUM_WAYS{1'b0}};
+        for (vt = 0; vt < `WC_NUM_SETS; vt = vt + 1) begin
+            valid_table_r[vt*2]     = tag_valid_w0_vec[vt];
+            valid_table_r[vt*2 + 1] = tag_valid_w1_vec[vt];
+            dirty_table_r[vt*2]     = tag_dirty_w0_vec[vt];
+            dirty_table_r[vt*2 + 1] = tag_dirty_w1_vec[vt];
+        end
+    end
+
+    assign dbg_valid_table = valid_table_r;
+    assign dbg_dirty_table = dirty_table_r;
+    assign dbg_valid_rows  = popcount32(valid_table_r);
+    assign dbg_dirty_rows  = popcount32(dirty_table_r);
+
+    function [5:0] popcount32;
+        input [2*`WC_NUM_SETS-1:0] vec;
+        integer pi;
+        begin
+            popcount32 = 6'd0;
+            for (pi = 0; pi < 2*`WC_NUM_SETS; pi = pi + 1) begin
+                popcount32 = popcount32 + {5'd0, vec[pi]};
+            end
+        end
+    endfunction
+
 
     // 数据阵列接口
     wire [`WC_IDX_W-1:0]  data_rd_set;
@@ -583,6 +656,8 @@ module waycache_top (
             wb_src_set     <= {`WC_IDX_W{1'b0}};
             wb_src_way     <= 1'b0;
             wb_load_cnt    <= 2'd0;
+            flush_done_r   <= 1'b0;
+            flush_policy_latched <= 1'b0;
             rsp_valid      <= 1'b0;
             rsp_rdata      <= {`WC_DATA_W{1'b0}};
             rsp_hit        <= 1'b0;
@@ -601,6 +676,9 @@ module waycache_top (
                         if (req_op == `WC_OP_INV_ADDR) begin
                             state <= `WC_ST_MAINT_INV;
                         end else if (req_op == `WC_OP_FLUSH_ALL) begin
+                            // 冲刷开始时锁存口径并复位完成态，扫描全程不受后续口径切换影响
+                            flush_policy_latched <= flush_drop_valid;
+                            flush_done_r         <= 1'b0;
                             state <= `WC_ST_FLUSH_SCAN;
                         end else begin
                             state <= `WC_ST_LOOKUP;
@@ -707,19 +785,22 @@ module waycache_top (
                         wb_load_cnt   <= 2'd0;
                         state         <= `WC_ST_WB_LOAD;
                     end else if (scan_at_last) begin
-                        rsp_valid <= 1'b1;
-                        rsp_hit   <= 1'b0;
-                        rsp_rdata <= {`WC_DATA_W{1'b0}};
-                        state     <= `WC_ST_IDLE;
+                        rsp_valid    <= 1'b1;
+                        rsp_hit      <= 1'b0;
+                        rsp_rdata    <= {`WC_DATA_W{1'b0}};
+                        // 末行落定：按已锁存口径决定是否全灭有效位
+                        flush_done_r <= 1'b1;
+                        state        <= `WC_ST_IDLE;
                     end
                 end
 
                 `WC_ST_FLUSH_NEXT: begin
                     if (scan_at_last) begin
-                        rsp_valid <= 1'b1;
-                        rsp_hit   <= 1'b0;
-                        rsp_rdata <= {`WC_DATA_W{1'b0}};
-                        state     <= `WC_ST_IDLE;
+                        rsp_valid    <= 1'b1;
+                        rsp_hit      <= 1'b0;
+                        rsp_rdata    <= {`WC_DATA_W{1'b0}};
+                        flush_done_r <= 1'b1;
+                        state        <= `WC_ST_IDLE;
                     end else begin
                         state <= `WC_ST_FLUSH_SCAN;
                     end

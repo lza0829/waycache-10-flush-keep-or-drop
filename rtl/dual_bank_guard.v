@@ -25,8 +25,12 @@ module dual_bank_guard (
     input  wire                  a_mem_rsp_valid,
     input  wire [`WC_DATA_W-1:0] a_mem_rsp_rdata,
     input  wire                  a_mem_rsp_err,
+    input  wire                  a_flush_drop_valid,
     output wire [15:0]           a_cnt_miss,
     output wire [15:0]           a_cnt_wb,
+    output wire                  a_flush_done,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] a_valid_table,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] a_dirty_table,
 
     // 通道乙请求与应答
     input  wire                  b_req_valid,
@@ -48,8 +52,12 @@ module dual_bank_guard (
     input  wire                  b_mem_rsp_valid,
     input  wire [`WC_DATA_W-1:0] b_mem_rsp_rdata,
     input  wire                  b_mem_rsp_err,
+    input  wire                  b_flush_drop_valid,
     output wire [15:0]           b_cnt_miss,
-    output wire [15:0]           b_cnt_wb
+    output wire [15:0]           b_cnt_wb,
+    output wire                  b_flush_done,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] b_valid_table,
+    output wire [`WC_NUM_SETS*`WC_NUM_WAYS-1:0] b_dirty_table
 );
     waycache_top u_bank_alpha (
         .clk              (clk),
@@ -72,6 +80,7 @@ module dual_bank_guard (
         .mem_rsp_valid    (a_mem_rsp_valid),
         .mem_rsp_rdata    (a_mem_rsp_rdata),
         .mem_rsp_err      (a_mem_rsp_err),
+        .flush_drop_valid (a_flush_drop_valid),
         .err_clear        (1'b0),
         .watchdog_limit   (16'd64),
         .err_sticky       (),
@@ -87,7 +96,13 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_flush_done       (a_flush_done),
+        .dbg_flush_drop_valid (),
+        .dbg_valid_rows   (),
+        .dbg_dirty_rows   (),
+        .dbg_valid_table  (a_valid_table),
+        .dbg_dirty_table  (a_dirty_table)
     );
 
     waycache_top u_bank_beta (
@@ -111,6 +126,7 @@ module dual_bank_guard (
         .mem_rsp_valid    (b_mem_rsp_valid),
         .mem_rsp_rdata    (b_mem_rsp_rdata),
         .mem_rsp_err      (b_mem_rsp_err),
+        .flush_drop_valid (b_flush_drop_valid),
         .err_clear        (1'b0),
         .watchdog_limit   (16'd64),
         .err_sticky       (),
@@ -126,6 +142,12 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_flush_done       (b_flush_done),
+        .dbg_flush_drop_valid (),
+        .dbg_valid_rows   (),
+        .dbg_dirty_rows   (),
+        .dbg_valid_table  (b_valid_table),
+        .dbg_dirty_table  (b_dirty_table)
     );
 endmodule

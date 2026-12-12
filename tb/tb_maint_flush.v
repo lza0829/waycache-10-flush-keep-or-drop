@@ -27,6 +27,9 @@ module tb_maint_flush;
     reg                  mem_rsp_err;
 
     wire [15:0] cnt_req, cnt_miss, cnt_wb, cnt_maint;
+    reg  flush_drop_valid;
+    wire dbg_flush_done;
+    wire [5:0] dbg_valid_rows, dbg_dirty_rows;
     reg  [31:0] slow_mem [0:1023];
     reg         mem_busy;
     reg         mem_is_wr;
@@ -56,6 +59,7 @@ module tb_maint_flush;
         .mem_rsp_valid    (mem_rsp_valid),
         .mem_rsp_rdata    (mem_rsp_rdata),
         .mem_rsp_err      (mem_rsp_err),
+        .flush_drop_valid (flush_drop_valid),
         .err_clear        (1'b0),
         .watchdog_limit   (16'd64),
         .err_sticky       (),
@@ -71,7 +75,13 @@ module tb_maint_flush;
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_flush_done   (dbg_flush_done),
+        .dbg_flush_drop_valid (),
+        .dbg_valid_rows   (dbg_valid_rows),
+        .dbg_dirty_rows   (dbg_dirty_rows),
+        .dbg_valid_table  (),
+        .dbg_dirty_table  ()
     );
 
     initial clk = 1'b0;
@@ -136,6 +146,7 @@ module tb_maint_flush;
         req_addr  = 14'd0;
         req_wdata = 32'd0;
         req_wstrb = 4'b1111;
+        flush_drop_valid = 1'b0;
         for (i = 0; i < 1024; i = i + 1) begin
             slow_mem[i] = 32'h3300_0000 | i;
         end
@@ -159,12 +170,22 @@ module tb_maint_flush;
             errors = errors + 1;
         end
 
-        // 全片冲刷：其余两个脏行(0x0010, 0x003C)应写回慢存，且仍保留有效位（再读直接命中）
+        // 全片冲刷（保留口径）：其余两个脏行(0x0010, 0x003C)应写回慢存，且仍保留有效位（再读直接命中）
         issue(`WC_OP_FLUSH_ALL, 14'd0, 32'd0, 4'b0000);
+        if (!dbg_flush_done) begin
+            $display("FAIL_DONE_PULSE done=%0d", dbg_flush_done);
+            errors = errors + 1;
+        end
         if (slow_mem[10'h010] !== 32'hBBBB_0002 || slow_mem[10'h03C] !== 32'hCCCC_0003) begin
             $display("FAIL_FLUSH slow[0x10]=0x%08x slow[0x3c]=0x%08x", slow_mem[10'h010], slow_mem[10'h03C]);
             errors = errors + 1;
         end
+        if (dbg_valid_rows !== 6'd3 || dbg_dirty_rows !== 6'd0) begin
+            $display("FAIL_KEEP_TABLE valid=%0d dirty=%0d expect valid=3 dirty=0", dbg_valid_rows, dbg_dirty_rows);
+            errors = errors + 1;
+        end
+        $display("POLICY_STEP mode=keep drop=0 valid_rows=%0d dirty_rows=%0d wb=%0d done=%0d",
+                 dbg_valid_rows, dbg_dirty_rows, cnt_wb, dbg_flush_done);
         issue(`WC_OP_READ, 14'h0010, 32'd0, 4'b0000);
         if (!rsp_hit || rsp_rdata !== 32'hBBBB_0002) errors = errors + 1;
 
@@ -172,6 +193,44 @@ module tb_maint_flush;
         issue(`WC_OP_FLUSH_ALL, 14'd0, 32'd0, 4'b0000);
         if (cnt_wb !== 16'd2) begin
             $display("FAIL_SECOND_FLUSH cnt_wb=%0d expect=2", cnt_wb);
+            errors = errors + 1;
+        end
+
+        // 切到全灭口径：同一份驻留再冲刷一次，有效行必须归零，再读必转缺失并读回慢存真值
+        flush_drop_valid = 1'b1;
+        issue(`WC_OP_FLUSH_ALL, 14'd0, 32'd0, 4'b0000);
+        if (dbg_valid_rows !== 6'd0 || dbg_dirty_rows !== 6'd0) begin
+            $display("FAIL_DROP_TABLE valid=%0d dirty=%0d expect 0/0", dbg_valid_rows, dbg_dirty_rows);
+            errors = errors + 1;
+        end
+        $display("POLICY_STEP mode=drop drop=1 valid_rows=%0d dirty_rows=%0d wb=%0d done=%0d",
+                 dbg_valid_rows, dbg_dirty_rows, cnt_wb, dbg_flush_done);
+        issue(`WC_OP_READ, 14'h0010, 32'd0, 4'b0000);
+        if (rsp_hit || rsp_rdata !== 32'hBBBB_0002) begin
+            $display("FAIL_DROP_READ hit=%0d rdata=0x%08x", rsp_hit, rsp_rdata);
+            errors = errors + 1;
+        end
+        // 冲刷后不得产生额外写回（脏位已在上次冲刷清零）
+        if (cnt_wb !== 16'd2) begin
+            $display("FAIL_DROP_WB cnt_wb=%0d expect=2", cnt_wb);
+            errors = errors + 1;
+        end
+
+        // 空片不变性：全空会话在两种口径下都必须零写回、零有效行、零脏行
+        rst_n = 1'b0;
+        repeat (4) @(posedge clk);
+        rst_n = 1'b1;
+        repeat (2) @(posedge clk);
+        flush_drop_valid = 1'b0;
+        issue(`WC_OP_FLUSH_ALL, 14'd0, 32'd0, 4'b0000);
+        if (cnt_wb !== 16'd0 || dbg_valid_rows !== 6'd0 || dbg_dirty_rows !== 6'd0) begin
+            $display("FAIL_EMPTY_KEEP wb=%0d valid=%0d dirty=%0d", cnt_wb, dbg_valid_rows, dbg_dirty_rows);
+            errors = errors + 1;
+        end
+        flush_drop_valid = 1'b1;
+        issue(`WC_OP_FLUSH_ALL, 14'd0, 32'd0, 4'b0000);
+        if (cnt_wb !== 16'd0 || dbg_valid_rows !== 6'd0 || dbg_dirty_rows !== 6'd0) begin
+            $display("FAIL_EMPTY_DROP wb=%0d valid=%0d dirty=%0d", cnt_wb, dbg_valid_rows, dbg_dirty_rows);
             errors = errors + 1;
         end
 

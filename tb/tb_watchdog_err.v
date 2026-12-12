@@ -59,6 +59,7 @@ module tb_watchdog_err;
         .mem_rsp_valid    (mem_rsp_valid),
         .mem_rsp_rdata    (mem_rsp_rdata),
         .mem_rsp_err      (mem_rsp_err),
+        .flush_drop_valid (1'b0),
         .err_clear        (err_clear),
         .watchdog_limit   (16'd12),
         .err_sticky       (err_sticky),

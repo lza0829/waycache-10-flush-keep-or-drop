@@ -22,6 +22,10 @@ module tb_dual_isolation;
     reg a_mem_req_ready, a_mem_rsp_valid, b_mem_req_ready, b_mem_rsp_valid;
     reg [31:0] a_mem_rsp_rdata, b_mem_rsp_rdata;
     wire [15:0] a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb;
+    reg  a_flush_drop_valid, b_flush_drop_valid;
+    wire a_flush_done, b_flush_done;
+    wire [31:0] a_valid_table, a_dirty_table, b_valid_table, b_dirty_table;
+    reg  [31:0] a_valid_before, b_valid_before;
 
     reg [31:0] mem_a [0:1023];
     reg [31:0] mem_b [0:1023];
@@ -70,7 +74,15 @@ module tb_dual_isolation;
         .b_mem_rsp_rdata (b_mem_rsp_rdata),
         .b_mem_rsp_err   (1'b0),
         .b_cnt_miss      (b_cnt_miss),
-        .b_cnt_wb        (b_cnt_wb)
+        .b_cnt_wb        (b_cnt_wb),
+        .a_flush_drop_valid (a_flush_drop_valid),
+        .a_flush_done    (a_flush_done),
+        .a_valid_table   (a_valid_table),
+        .a_dirty_table   (a_dirty_table),
+        .b_flush_drop_valid (b_flush_drop_valid),
+        .b_flush_done    (b_flush_done),
+        .b_valid_table   (b_valid_table),
+        .b_dirty_table   (b_dirty_table)
     );
 
     initial clk = 1'b0;
@@ -121,6 +133,46 @@ module tb_dual_isolation;
         end
     endtask
 
+    // 双线程并行核验：甲线程反复读甲表，乙线程反复读乙表，每拍同时采样并各记各账
+    // 甲表期望 a_exp，乙表期望 b_exp；任一线程读到对方位图或期望外位图即判串账
+    task automatic parallel_table_watch(input [31:0] a_exp, input [31:0] b_exp, input integer rounds);
+        integer k;
+        begin
+            fork
+                begin : watcher_a
+                    for (k = 0; k < rounds; k = k + 1) begin
+                        @(posedge clk);
+                        #1;
+                        if (a_valid_table !== a_exp) begin
+                            $display("FAIL_A_TABLE round=%0d got=0x%08x exp=0x%08x", k, a_valid_table, a_exp);
+                            errors = errors + 1;
+                        end
+                        if (a_valid_table === b_exp && a_exp !== b_exp) begin
+                            $display("FAIL_A_LEAK round=%0d a_table=0x%08x equals b_exp", k, a_valid_table);
+                            errors = errors + 1;
+                        end
+                    end
+                end
+                begin : watcher_b
+                    for (k = 0; k < rounds; k = k + 1) begin
+                        @(posedge clk);
+                        #1;
+                        if (b_valid_table !== b_exp) begin
+                            $display("FAIL_B_TABLE round=%0d got=0x%08x exp=0x%08x", k, b_valid_table, b_exp);
+                            errors = errors + 1;
+                        end
+                        if (b_valid_table === a_exp && a_exp !== b_exp) begin
+                            $display("FAIL_B_LEAK round=%0d b_table=0x%08x equals a_exp", k, b_valid_table);
+                            errors = errors + 1;
+                        end
+                    end
+                end
+            join
+            $display("DUAL_TABLE a_valid=0x%08x a_dirty=0x%08x b_valid=0x%08x b_dirty=0x%08x rounds=%0d",
+                     a_valid_table, a_dirty_table, b_valid_table, b_dirty_table, rounds);
+        end
+    endtask
+
     initial begin
         errors = 0;
         a_req_valid = 1'b0; b_req_valid = 1'b0;
@@ -128,6 +180,8 @@ module tb_dual_isolation;
         a_req_addr = 14'd0; b_req_addr = 14'd0;
         a_req_wdata = 32'd0; b_req_wdata = 32'd0;
         a_req_wstrb = 4'b1111; b_req_wstrb = 4'b1111;
+        a_flush_drop_valid = 1'b0; b_flush_drop_valid = 1'b0;
+        a_valid_before = 32'd0; b_valid_before = 32'd0;
         for (i = 0; i < 1024; i = i + 1) begin
             mem_a[i] = 32'hAA00_0000 | i;
             mem_b[i] = 32'hBB00_0000 | i;
@@ -151,6 +205,45 @@ module tb_dual_isolation;
 
         run_a(`WC_OP_READ,  14'h0010, 32'd0);
         if (a_rsp_rdata !== 32'hA1A1_0010 || a_cnt_wb < 16'd1) errors = errors + 1;
+
+        // 冲刷隔离：甲乙各持一份驻留，仅甲下达全片冲刷（全灭口径），乙表不得被串改
+        run_b(`WC_OP_WRITE, 14'h0020, 32'hB2B2_0020);
+        run_a(`WC_OP_WRITE, 14'h0024, 32'hA1A1_0024);
+        a_flush_drop_valid = 1'b1;
+        b_flush_drop_valid = 1'b0;
+        @(negedge clk);
+        // 冲刷前采样两表：甲乙各自的私有位图均非空
+        a_valid_before = a_valid_table;
+        b_valid_before = b_valid_table;
+        $display("PRE_FLUSH a_valid=0x%08x b_valid=0x%08x", a_valid_before, b_valid_before);
+        if (a_valid_before === 32'h0000_0000 || b_valid_before === 32'h0000_0000) begin
+            $display("FAIL_PRE_EMPTY a=0x%08x b=0x%08x", a_valid_before, b_valid_before);
+            errors = errors + 1;
+        end
+        run_a(`WC_OP_FLUSH_ALL, 14'd0, 32'd0);
+        if (!a_flush_done) begin
+            $display("FAIL_A_DONE a_flush_done=%0d", a_flush_done);
+            errors = errors + 1;
+        end
+        // 甲已全灭、乙保持原样：两表必须各记各账，不得互相串改
+        $display("POST_FLUSH a_valid=0x%08x a_dirty=0x%08x b_valid=0x%08x b_dirty=0x%08x",
+                 a_valid_table, a_dirty_table, b_valid_table, b_dirty_table);
+        if (a_valid_table !== 32'h0000_0000) begin
+            $display("FAIL_A_DROP a_valid=0x%08x expect=0x00000000", a_valid_table);
+            errors = errors + 1;
+        end
+        if (b_valid_table !== b_valid_before) begin
+            $display("FAIL_B_CHANGED b_valid=0x%08x expect=0x%08x", b_valid_table, b_valid_before);
+            errors = errors + 1;
+        end
+        // 双线程并行反复核验：甲表恒零、乙表恒为其私有位图
+        parallel_table_watch(32'h0000_0000, b_valid_before, 16);
+
+        // 乙核仍可直接命中冲刷前驻留地址，甲核必须重走缺失
+        run_b(`WC_OP_READ, 14'h0020, 32'd0);
+        if (!b_rsp_hit || b_rsp_rdata !== 32'hB2B2_0020) errors = errors + 1;
+        run_a(`WC_OP_READ, 14'h0024, 32'd0);
+        if (a_rsp_hit || a_rsp_rdata !== 32'hA1A1_0024) errors = errors + 1;
 
         $display("SUMMARY a_miss=%0d a_wb=%0d b_miss=%0d b_wb=%0d errors=%0d",
                  a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb, errors);

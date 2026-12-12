@@ -61,6 +61,7 @@ module tb_refill_burst;
         .mem_rsp_valid    (mem_rsp_valid),
         .mem_rsp_rdata    (mem_rsp_rdata),
         .mem_rsp_err      (mem_rsp_err),
+        .flush_drop_valid (1'b0),
         .err_clear        (1'b0),
         .watchdog_limit   (16'd64),
         .err_sticky       (),

@@ -26,7 +26,18 @@ module tag_array (
 
     input  wire                  inv_line_en,
     input  wire [`WC_IDX_W-1:0]  inv_set_idx,
-    input  wire                  inv_way_sel
+    input  wire                  inv_way_sel,
+
+    // 全片冲刷口径钩：冲刷落定后按“清空有效位”口径一次性打灭全部 32 行有效位与脏位
+    input  wire                  flush_inval_all,
+
+    // 有效位/脏位私有表旁听输出：供双核隔墙页逐组逐路读取核验，各表各记各账
+    output wire [`WC_NUM_SETS-1:0] valid_w0_vec,
+    output wire [`WC_NUM_SETS-1:0] valid_w1_vec,
+    output wire [`WC_NUM_SETS-1:0] dirty_w0_vec,
+    output wire [`WC_NUM_SETS-1:0] dirty_w1_vec,
+    output wire [`WC_NUM_SETS*`WC_TAG_W-1:0] tag_w0_vec,
+    output wire [`WC_NUM_SETS*`WC_TAG_W-1:0] tag_w1_vec
 );
     reg [`WC_TAG_W-1:0] tag_w0 [0:`WC_NUM_SETS-1];
     reg [`WC_TAG_W-1:0] tag_w1 [0:`WC_NUM_SETS-1];
@@ -42,6 +53,11 @@ module tag_array (
     assign way1_valid = valid_w1[rd_set_idx];
     assign way1_dirty = dirty_w1[rd_set_idx];
 
+    assign valid_w0_vec = valid_w0;
+    assign valid_w1_vec = valid_w1;
+    assign dirty_w0_vec = dirty_w0;
+    assign dirty_w1_vec = dirty_w1;
+
     genvar g;
     generate
         for (g = 0; g < `WC_NUM_SETS; g = g + 1) begin : gen_tag_set
@@ -54,11 +70,18 @@ module tag_array (
                     else             tag_w1[g] <= wr_tag;
                 end
             end
+            assign tag_w0_vec[g*`WC_TAG_W +: `WC_TAG_W] = tag_w0[g];
+            assign tag_w1_vec[g*`WC_TAG_W +: `WC_TAG_W] = tag_w1[g];
         end
     endgenerate
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            valid_w0 <= {`WC_NUM_SETS{1'b0}};
+            valid_w1 <= {`WC_NUM_SETS{1'b0}};
+            dirty_w0 <= {`WC_NUM_SETS{1'b0}};
+            dirty_w1 <= {`WC_NUM_SETS{1'b0}};
+        end else if (flush_inval_all) begin
             valid_w0 <= {`WC_NUM_SETS{1'b0}};
             valid_w1 <= {`WC_NUM_SETS{1'b0}};
             dirty_w0 <= {`WC_NUM_SETS{1'b0}};

@@ -16,6 +16,7 @@ const NAV_GROUPS = [
     items: [
       { to: "/refill", label: "慢存回填" },
       { to: "/maint", label: "清行冲刷" },
+      { to: "/flush", label: "冲刷口径" },
       { to: "/watchdog", label: "总线守望" },
       { to: "/dual", label: "双核隔墙" },
     ],
@@ -193,7 +194,7 @@ function StatusBanner({ status, busy }) {
   return <span className="status-tag tone-neutral">就绪</span>;
 }
 
-function ViewPage({ endpoint, title, allowRun = true, runLabel = "重新运行验证", secondaryTitle }) {
+function ViewPage({ endpoint, title, allowRun = true, runLabel = "重新运行验证", secondaryTitle, switchEndpoint, switchLabel }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -237,6 +238,28 @@ function ViewPage({ endpoint, title, allowRun = true, runLabel = "重新运行�
               {busy ? "执行中…" : runLabel}
             </button>
           )}
+          {switchEndpoint && (
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try {
+                  await requestView(switchEndpoint, "POST");
+                  const res = await requestView(endpoint, "GET");
+                  setData(res);
+                } catch (e) {
+                  setErr(String(e.message || e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {switchLabel || "切换口径"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -267,6 +290,7 @@ function ViewPage({ endpoint, title, allowRun = true, runLabel = "重新运行�
       <WaveChart tracks={data?.wave_tracks} />
       <DataTable title="主明细表" table={data?.table} />
       <DataTable title={secondaryTitle || "补充明细"} table={data?.secondary_table} />
+      <DataTable title="钩子接入" table={data?.tertiary_table} />
     </article>
   );
 }
@@ -473,9 +497,22 @@ export default function App() {
             }
           />
           <Route path="/maint" element={<ViewPage endpoint="/api/maint" title="清行冲刷" runLabel="运行维护冲刷验证" />} />
+          <Route
+            path="/flush"
+            element={
+              <ViewPage
+                endpoint="/api/flush"
+                title="冲刷口径"
+                runLabel="运行全片冲刷口径套件"
+                secondaryTitle="相反口径命中集合对调核验"
+                switchEndpoint="/api/flush/policy"
+                switchLabel="切换至相反口径"
+              />
+            }
+          />
           <Route path="/watchdog" element={<ViewPage endpoint="/api/watchdog" title="总线守望" runLabel="运行异常守望验证" />} />
           <Route path="/dual" element={<ViewPage endpoint="/api/dual" title="双核隔墙" runLabel="运行双通道隔离验证" />} />
-          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部六套激励" />} />
+          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部七套激励" />} />
           <Route path="/waves" element={<ViewPage endpoint="/api/waves" title="时序采样" runLabel="重新采样仿真波形" />} />
           <Route path="/synth" element={<ViewPage endpoint="/api/synth" title="综合净查" runLabel="执行逻辑综合净查" />} />
           <Route path="/verdict" element={<ViewPage endpoint="/api/verdict" title="联检终评" runLabel="一键全量联检" />} />

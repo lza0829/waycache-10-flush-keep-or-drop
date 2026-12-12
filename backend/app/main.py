@@ -38,6 +38,8 @@ def _sanitize(payload: dict[str, Any]) -> dict[str, Any]:
         out["table"] = payload["table"]
     if payload.get("secondary_table") is not None:
         out["secondary_table"] = payload["secondary_table"]
+    if payload.get("tertiary_table") is not None:
+        out["tertiary_table"] = payload["tertiary_table"]
     if payload.get("wave_tracks") is not None:
         out["wave_tracks"] = payload["wave_tracks"]
     return out
@@ -116,6 +118,34 @@ def api_dual_get():
 @app.post("/api/dual")
 def api_dual_run():
     return _sanitize(views.dual_view(force_run=True))
+
+
+@app.get("/api/flush")
+def api_flush_get():
+    return _sanitize(views.flush_view(force_run=False))
+
+
+@app.post("/api/flush")
+def api_flush_run():
+    return _sanitize(views.flush_view(force_run=True))
+
+
+@app.get("/api/flush/policy")
+def api_flush_policy_get():
+    from harness import policy as policy_mod
+
+    active = policy_mod.active_policy()
+    return {
+        "active": active,
+        "def": policy_mod.policy_def(active),
+        "opposite": policy_mod.opposite_policy(),
+        "policies": policy_mod.all_policies(),
+    }
+
+
+@app.post("/api/flush/policy")
+def api_flush_policy_set():
+    return _sanitize(views.flush_view(force_run=False, set_policy="__toggle__"))
 
 
 @app.get("/api/batch")
